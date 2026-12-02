@@ -2829,6 +2829,8 @@ def get_model_conversion_mapping(
     if key_mapping is not None:
         weight_conversions = [WeightRenaming(source_patterns=k, target_patterns=v) for k, v in key_mapping.items()]
 
+    root_has_mapping = False
+
     for module_name, submodule in model.named_modules():
         # Skip if it's not a submodel
         if not isinstance(submodule, PreTrainedModel):
@@ -2842,6 +2844,11 @@ def get_model_conversion_mapping(
         if submodule.is_custom_code() and {class_name, model_type}.isdisjoint(USER_REGISTERED_MAPPINGS):
             continue
 
+        # The root's `XForY` entry already handles its own base model `XModel`: re-applying the base model's mapping
+        # scoped to its path would rename the keys the root has just produced (e.g. `Qwen2VLModel` under `model`).
+        if module_name != "" and root_has_mapping and module_name == model.base_model_prefix:
+            continue
+
         # Class name takes priority — a class-specific mapping replaces the model_type one, e.g. `LlavaModel`
         # nested under `LlavaForConditionalGeneration` gets only its own, not "llava"'s as well.
         conversions = get_checkpoint_conversion_mapping(class_name)
@@ -2851,10 +2858,17 @@ def get_model_conversion_mapping(
         if conversions is None:
             continue
 
-        # A sub-model's mapping is relative to itself, the root's is absolute: scope the former, not the latter
+        # A sub-model's mapping is relative to itself, the root's is absolute: scope the former, not the latter. The
+        # scope also carries the path without the root's `base_model_prefix`, for a base-model checkpoint loaded into
+        # a `ForXXX` head.
         if module_name != "":
+            relative_scope = module_name.removeprefix(model.base_model_prefix).removeprefix(".")
+            scope = f"{module_name}."
+            relative_scope = f"{relative_scope}." if relative_scope else ""
             for transform in conversions:
-                transform.scope = f"{module_name}."
+                transform.scope = (scope, relative_scope) if scope != relative_scope else scope
+        else:
+            root_has_mapping = True
 
         weight_conversions.extend(conversions)
 

@@ -956,8 +956,10 @@ class WeightTransform:
         # Flag to notice if the Transform was used
         self._was_used = False
 
-        # Key prefix this transform is restricted to, e.g. `"model.vision_tower."`. `None` means the whole model.
-        self.scope: str | None = None
+        # Key prefixes this transform is restricted to, e.g. `("model.vision_tower.", "vision_tower.")`. `None` means
+        # the whole model. A tuple holds both the absolute path and the path without the root's `base_model_prefix`,
+        # so a `BaseModel` checkpoint loaded into a `ForXXX` model matches too.
+        self.scope: str | tuple[str, ...] | None = None
 
         # We need to process a few exceptions here when instantiating the reverse mapping (i.e. the targets become
         # sources, and sources become targets). The issues lie in the sources usually, so here we need to check the
@@ -1002,6 +1004,7 @@ class WeightTransform:
 
     def _compile_sources(self) -> re.Pattern[str]:
         """Compile the source patterns, under `self.scope` if it is set."""
+        scopes = self.scope if isinstance(self.scope, tuple) else (self.scope,)
         branches = []
         # Longest first: a key is matched by the first branch, so `weight.absmax` must come before `weight`
         for i, source_pattern in sorted(enumerate(self.source_patterns), key=lambda item: -len(item[1])):
@@ -1012,8 +1015,14 @@ class WeightTransform:
                 pattern += r"(?!\w)"
             prefix = ""
             if self.scope is not None:
-                # Anchored branches start right after the scope, unanchored ones float anywhere under it
-                prefix = f"^{re.escape(self.scope)}" + ("" if pattern.startswith("^") else "(?s:.*?)")
+                # `scope=("model.vision_tower.sam_encoder.", "vision_tower.sam_encoder.")` and source pattern
+                # `patch_embed\.proj\.` compile to `^(?:model\.vision_tower\.sam_encoder\.|vision_tower\.sam_encoder\.)
+                # (?s:.*?)(?P<g0>patch_embed\.proj\.)`: `vision_tower.sam_encoder.patch_embed.proj.weight` matches the
+                # second scope, the group is `patch_embed.proj.`, and the rename keeps the matched scope in front, giving
+                # `vision_tower.sam_encoder.patch_embed.projection.weight`. A source pattern starting with `^` must match
+                # right after the scope, hence no `.*?` for those.
+                alternation = "|".join(re.escape(scope) for scope in scopes)
+                prefix = f"^(?:{alternation})" + ("" if pattern.startswith("^") else "(?s:.*?)")
                 pattern = pattern.removeprefix("^")
             branches.append(f"{prefix}(?P<g{i}>{pattern})")
         return re.compile("|".join(branches))
